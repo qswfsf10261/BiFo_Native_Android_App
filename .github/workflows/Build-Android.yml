@@ -1,34 +1,121 @@
 name: Build installable Android APK
 
 on:
+  workflow_dispatch:
   push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
-  workflow_dispatch: # 允許你在 Actions 頁面手動點擊執行
+    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout source
+        uses: actions/checkout@v7
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
         with:
+          distribution: temurin
           java-version: '17'
-          distribution: 'temurin'
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Locate Android project and show environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Repository root: $GITHUB_WORKSPACE"
+          find . -maxdepth 3 -type f \( -name build.gradle -o -name settings.gradle \) -print | sort
+          java -version
+          if [[ -f app/build.gradle && -f settings.gradle ]]; then
+            p='.'
+          elif [[ -f BiFo_Native_Android_App_v1/app/build.gradle && -f BiFo_Native_Android_App_v1/settings.gradle ]]; then
+            p='BiFo_Native_Android_App_v1'
+          else
+            echo '::error::找不到 Android 專案。請確認 settings.gradle 和 app/build.gradle 已上傳到 GitHub。'
+            exit 1
+          fi
+          echo "PROJECT_DIR=$p" >> "$GITHUB_ENV"
+          echo "Android project directory: $p"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      # GitHub ubuntu-24.04 runners already contain Android SDK and sdkmanager.
+      # Avoid the extra setup-android action that may fail before Gradle is reached.
+      - name: Verify Android SDK 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk" ]]; then
+            echo "::error::Android SDK not found: $sdk"
+            exit 1
+          fi
+          echo "SDK=$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          if [[ -f "$sdk/platforms/android-35/android.jar" && -d "$sdk/build-tools/35.0.0" ]]; then
+            echo 'Android platform 35 and build-tools 35.0.0 are preinstalled.'
+          else
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$manager" ]]; then
+              echo "::error::sdkmanager not found at $manager"
+              exit 1
+            fi
+            echo 'Installing missing Android SDK components...'
+            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          echo 'Android SDK check passed.'
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          gradle-version: '8.9'
+
+      - name: Check standalone FTMS codec
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          bash tests/run_codec_test.sh
+
+      - name: Build APK with complete error log
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          gradle :app:assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee "$RUNNER_TEMP/bifo-gradle-build.log"
+
+      - name: Verify and stage installable APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -f "$apk" ]]; then
+            echo "::error::No APK found: $apk"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$apk" dist/BiFo-Android-debug.apk
+          ls -lh dist/BiFo-Android-debug.apk
+          echo 'APK generated successfully.'
+
+      - name: Downloadable Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: BiFo-Android-debug-APK
+          path: dist/BiFo-Android-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Gradle failure log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: BiFo-build-diagnostics
+          path: ${{ runner.temp }}/bifo-gradle-build.log
+          if-no-files-found: warn
+          retention-days: 14
