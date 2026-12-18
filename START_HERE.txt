@@ -1,0 +1,13 @@
+BiFo Native Android BLE Simulator v1.0
+=====================================
+THIS IS NOT A PWA. Android-native Java/BluetoothGattServer app source.
+
+IMPORTANT: THIS ZIP IS AN ANDROID STUDIO PROJECT, NOT A READY-MADE APK.
+No Android SDK/Gradle was available in the artifact environment to compile an APK.
+
+How to obtain installable APK:
+  A) Open in Android Studio -> Build -> Build APK(s)
+  B) Upload project to your GitHub repo -> Actions -> Build installable Android APK
+
+Resulting app-debug.apk can be installed directly on an Android phone.
+See README_繁體中文.md for detailed instructions.
