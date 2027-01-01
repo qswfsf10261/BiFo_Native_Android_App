@@ -1,0 +1,98 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BiFo · 飛輪配對</title>
+<style>
+*{box-sizing:border-box}body{background:#eff4f5;color:#142f39;font:16px/1.55 system-ui,"Microsoft JhengHei",sans-serif;margin:0}
+main{width:min(520px,92%);margin:7vh auto}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin:0 5px 22px}b{font-size:24px;letter-spacing:-1px}i{display:inline-block;transform:skew(-20deg);background:#008471;width:9px;height:18px;margin-right:3px}
+article{padding:clamp(18px,5vw,34px);background:white;border:1px solid #dae6e8;border-radius:23px;box-shadow:0 15px 50px #2037430b}
+h1{font-size:26px;margin:0 0 8px}p,small,footer{color:#526b75}small,footer{font-size:14px}footer{margin:20px 5px}a{color:#006f63}
+.btn,button{display:block;text-decoration:none;width:100%;background:#006f63;color:white;border:0;padding:15px;font:bold 17px system-ui;text-align:center;border-radius:12px;cursor:pointer;margin-top:14px}
+.alt{background:#eaf3f2;color:#00695e}input,strong{display:block;width:100%;letter-spacing:2px;font:bold clamp(24px,7vw,38px) monospace;text-align:center;padding:19px 0;background:#eff8f6;border:1px solid #bde4da;color:#00695e;border-radius:14px;text-transform:uppercase}
+#status{padding:6px 12px;border-radius:22px;color:#116c62;background:#d8eee8;font-size:14px}
+.row div{flex:1;background:#eef5f6;padding:12px;border-radius:12px;text-align:center}.row b{display:block;font-size:26px}
+pre{max-height:215px;overflow:auto;background:#132e38;color:#b9f2dd;padding:14px;border-radius:12px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+</style>
+<main><header><b><i></i><i></i> BiFo</b><span id="status">遠端配對</span></header>
+<article>
+<section id="home"><h1>連接兩台裝置</h1><p>在第一台建立配對，再用第二台輸入配對碼。</p>
+<a class="btn" href="/send">發送端 · 取得配對碼</a><a class="btn alt" href="/receive">接收端 · 輸入配對碼</a></section>
+<section id="panel" hidden><h1 id="title"></h1><p id="hint"></p>
+<div id="show" hidden><strong id="code">…</strong><button id="copy" class="alt">複製配對碼</button></div>
+<form hidden id="join"><input id="entry" placeholder="XXXX-XXXX" maxlength="12" autocomplete="off" aria-label="配對碼" required><button>連線</button></form>
+<div hidden id="live"><div class="row"><div><small>轉速 RPM</small><b id="rpm">—</b></div><div><small>功率 W</small><b id="power">—</b></div><div><small>心率 bpm</small><b id="heart">—</b></div></div>
+<p id="count"></p><pre id="packet"></pre></div>
+<button id="stop" class="alt">結束並返回</button></section>
+</article><footer><span id="tag">一對一傳輸</span><a href="/clients.zip">下載 Windows 捷徑</a></footer></main>
+<script>
+const $=id=>document.getElementById(id), role=location.pathname.slice(1), send=role==='send'
+let ws,token='',key='',ready=false,ended=false,seq=0,retry=500,expiry=0,paired=false,last=0,seen=0
+function status(s,h){$('status').textContent=s;$('hint').textContent=h}
+function show(p){
+ const d=p.data||{}
+ $('rpm').textContent=d.rpm??d.cadence??'—';$('power').textContent=d.power??'—';$('heart').textContent=d.heart_rate??'—'
+ $('packet').textContent=JSON.stringify(p,null,2)
+ $('count').textContent=(send?'已送出 ':'已收到 ')+ (++seen)+' 筆 · '+new Date().toLocaleTimeString()
+ last=Date.now()
+ if(!send)$('hint').textContent=p.demo?'示範資料 · 發送端自動產生':'外部來源 · '+(p.device_id||'JSON')
+}
+function finish(){
+ ended=true;ready=false;$('show').hidden=$('live').hidden=true
+ status('連線結束','對方已離開，或配對已過期。請重新配對。')
+ $('stop').textContent='重新配對'
+}
+function openLink(){
+ if(ended)return
+ $('join').hidden=true
+ status('連線中',token?'正在恢復連線…':'正在連接中繼服務…')
+ ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
+ ws.onopen=()=>ws.send(JSON.stringify({op:token?'resume':send?'create':'join',code:key,token,role}))
+ ws.onmessage=e=>{
+  let m=JSON.parse(e.data)
+  if(m.event==='welcome'){
+   token=m.token;key=m.code;paired=m.paired;retry=500;expiry=Date.now()+m.ttl*1000
+   $('show').hidden=paired||!send;$('code').textContent=key.slice(0,4)+'-'+key.slice(4)
+   status('等待對方',paired?'等待對方恢復連線':'請在接收端輸入下方配對碼')
+  }else if(m.event==='ready'){
+   ready=paired=true;$('show').hidden=true;$('live').hidden=false
+   status('已配對',send?'示範資料 · 每秒發送一次':'等待第一筆資料…')
+  }else if(m.event==='offline'){
+   ready=false;$('live').hidden=true;status('暫停','對方離線，等待重新連線…')
+  }else if(m.event==='data')show(m.packet)
+  else if(m.event==='expired')finish()
+  else if(['invalid','busy'].includes(m.event)){
+   ended=true;$('join').hidden=send
+   status('尚未配對',m.event==='busy'?'請稍等一分鐘後再試。':'配對碼錯誤、過期或已使用，請確認後重試。')
+  }
+ }
+ const current=ws
+ ws.onclose=e=>{
+  if(ended||current!==ws)return
+  ready=false;$('live').hidden=$('show').hidden=true
+  if([4001,4002].includes(e.code))return finish()
+  status('自動重連中','請確認網路，程式會自動重試。')
+  setTimeout(openLink,retry);retry=Math.min(retry*2,8000)
+ }
+}
+$('join').onsubmit=e=>{
+ e.preventDefault();key=$('entry').value.replace(/[-\s]/g,'').toUpperCase()
+ if(!/^[A-HJ-NP-Z2-9]{8}$/.test(key))return status('格式錯誤','請輸入 8 碼英文字母與數字。')
+ ended=false;openLink()
+}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(key);$('copy').textContent='已複製'}catch{$('copy').textContent='請直接選取上方配對碼'}}
+$('stop').onclick=()=>{const again=ended;ended=true;if(ws?.readyState===1)ws.send('{"op":"leave"}');location.href=again?location.pathname:'/'}
+if(role){
+ $('home').hidden=true;$('panel').hidden=false;$('title').textContent=send?'發送端 · 飛輪示範':'接收端 · 即時數據'
+ if(send)openLink()
+ else{$('join').hidden=false;$('entry').focus();status('尚未連線','輸入發送端的 8 碼配對碼。')}
+}
+if(location.hostname==='127.0.0.1')$('tag').textContent='本機測試限定'
+setInterval(()=>{
+ if(send&&!paired&&token&&!ended&&!$('show').hidden)$('hint').textContent='請在接收端輸入 · 剩餘 '+Math.max(0,Math.ceil((expiry-Date.now())/1000))+' 秒'
+ if(!ready||ws.readyState!==1)return
+ if(!send){if(last&&Date.now()-last>5000)$('hint').textContent='超過 5 秒沒有新資料，下方為最後一筆。';return}
+ if(ws.bufferedAmount>32768)return
+ let p={demo:true,source_type:'bike',device_id:'demo-01',seq:++seq,timestamp:new Date().toISOString(),data:{rpm:80+Math.round(9*Math.sin(seq/5)),power:170+Math.round(28*Math.sin(seq/5)),heart_rate:125+Math.round(6*Math.sin(seq/9))}}
+ ws.send(JSON.stringify({op:'data',packet:p}));show(p)
+},1000)
+</script></html>
